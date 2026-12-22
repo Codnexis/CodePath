@@ -1,0 +1,22 @@
+{
+  "name": "codepath",
+  "version": "1.0.0",
+  "description": "CodePath personal B.Tech CSE learning management platform",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "seed": "node -e \"require('./database/db').initialize().then(() => process.exit(0)).catch(error => { console.error(error); process.exit(1); })\"",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "express-rate-limit": "^7.5.0",
+    "express-session": "^1.18.1",
+    "bcryptjs": "^2.4.3",
+    "dotenv": "^16.4.7",
+    "helmet": "^8.0.0",
+    "resend": "^4.0.1",
+    "sqlite3": "^5.1.7"
+  }
+}

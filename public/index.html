@@ -17,29 +17,7 @@
   <link rel="stylesheet" href="/css/dashboard.css">
   <link rel="stylesheet" href="/css/responsive.css">
 </head>
-<body class="auth-pending">
-  <section class="auth-screen" id="authScreen" hidden>
-    <div class="auth-brand">
-      <div class="brand-mark">&lt;/&gt;</div>
-      <div><strong>CodePath</strong><span>Your developer journey</span></div>
-    </div>
-    <div class="auth-card">
-      <div class="auth-tabs" role="tablist">
-        <button type="button" class="auth-tab active" data-auth-mode="login">Sign in</button>
-        <button type="button" class="auth-tab" data-auth-mode="register">Create account</button>
-      </div>
-      <form id="authForm">
-        <div class="auth-heading">
-          <h1 id="authTitle">Welcome back</h1>
-          <p id="authSubtitle">Sign in to continue your learning journey.</p>
-        </div>
-        <div id="authFields"></div>
-        <p class="auth-error" id="authError" hidden></p>
-        <div id="authActions"></div>
-        <button class="auth-submit" id="authSubmit" type="submit">Sign in</button>
-      </form>
-    </div>
-  </section>
+<body>
   <aside class="sidebar" id="sidebar">
     <a class="brand" href="#" data-view="dashboard">
       <span class="brand-mark">&lt;/&gt;</span>
@@ -57,8 +35,6 @@
       <button class="nav-item" data-view="practice"><span>✓</span><b>Practice &amp; Revision</b></button>
       <button class="nav-item" data-view="analytics"><span>▥</span><b>Progress Analytics</b></button>
       <button class="nav-item" data-view="settings"><span>⚙</span><b>Settings</b></button>
-      <button class="nav-item" data-view="profile"><span>◉</span><b>My Profile</b></button>
-      <button class="nav-item admin-nav" data-view="admin" hidden><span>◆</span><b>Owner Admin</b></button>
     </nav>
   </aside>
   <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
@@ -72,8 +48,6 @@
         <div id="searchResults" class="search-results"></div>
       </div>
       <button class="icon-button" id="themeButton" aria-label="Toggle theme">☾</button>
-      <button class="btn secondary header-logout" id="headerLogout" type="button" aria-label="Sign out"><span aria-hidden="true">↪</span><span class="header-logout-label">Sign out</span></button>
-      <button class="profile" id="profileCard" type="button" title="My profile" aria-label="Open my profile"><span id="profileInitial">CP</span><div><b id="profileName">My Journey</b><small>B.Tech CSE</small></div></button>
     </header>
     <div id="app" class="content" aria-live="polite"></div>
   </main>

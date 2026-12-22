@@ -33,6 +33,7 @@ async function initialize() {
     db.exec(schema, error => error ? reject(error) : resolve());
   });
   await migrateSchema();
+  await migrateGlobalData();
   const seedMarker = await get("SELECT value FROM settings WHERE key = 'seeded_v1'");
   if (!seedMarker) {
     await require("./seed")(db);
@@ -43,6 +44,10 @@ async function tableColumns(table) {
   return all(`PRAGMA table_info(${table})`);
 }
 
+async function tableExists(table) {
+  return Boolean(await get("SELECT name FROM sqlite_master WHERE type='table' AND name=?",[table]));
+}
+
 async function ensureColumn(table,column,definition) {
   const columns = await tableColumns(table);
   if (!columns.some(item => item.name === column)) {
@@ -51,67 +56,149 @@ async function ensureColumn(table,column,definition) {
 }
 
 async function migrateSchema() {
-  const userColumns = {
-    full_name:"TEXT",
-    username:"TEXT",
-    college_name:"TEXT",
-    degree:"TEXT DEFAULT 'B.Tech Computer Science Engineering'",
-    current_semester:"INTEGER DEFAULT 2",
-    email_verified:"INTEGER NOT NULL DEFAULT 0",
-    account_status:"TEXT NOT NULL DEFAULT 'active'",
-    updated_at:"TEXT"
-  };
-  for (const [column,definition] of Object.entries(userColumns)) await ensureColumn("users",column,definition);
-  for (const [table,column] of [
-    ["notes","user_id"],["study_tasks","user_id"],["study_sessions","user_id"],
-    ["projects","user_id"],["practice_questions","user_id"],["revision_progress","user_id"]
-  ]) await ensureColumn(table,column,"INTEGER REFERENCES users(id) ON DELETE CASCADE");
-  await ensureColumn("subjects","created_by","INTEGER REFERENCES users(id) ON DELETE CASCADE");
-  await ensureColumn("languages","created_by","INTEGER REFERENCES users(id) ON DELETE CASCADE");
-  await ensureColumn("frameworks","created_by","INTEGER REFERENCES users(id) ON DELETE CASCADE");
   await ensureColumn("topics","parent_topic_id","INTEGER REFERENCES topics(id) ON DELETE SET NULL");
-  await ensureColumn("topics","created_by","INTEGER REFERENCES users(id) ON DELETE CASCADE");
+}
 
-  const progressColumns = await tableColumns("topic_progress");
-  if (!progressColumns.some(column => column.name === "user_id")) {
-    await new Promise((resolve,reject) => db.exec(`BEGIN IMMEDIATE;
-      CREATE TABLE topic_progress_migrated (
+async function dropLegacyIdentityTables() {
+  for (const table of [
+    "admin_audit_log","auth_sessions","email_verification_tokens","password_reset_tokens",
+    "user_sessions","user_settings","user_subject_overrides","user_hidden_subjects",
+    "user_topic_overrides","user_hidden_topics","users"
+  ]) {
+    if (await tableExists(table)) await run(`DROP TABLE ${table}`);
+  }
+}
+
+async function migrateGlobalData() {
+  if (await get("SELECT value FROM settings WHERE key='global_dataset_v2'")) return;
+
+  if (await get("SELECT value FROM settings WHERE key='global_dataset_v1'")) {
+    await run("BEGIN IMMEDIATE");
+    try {
+      await dropLegacyIdentityTables();
+      await run("INSERT INTO settings(key,value) VALUES('global_dataset_v2','1')");
+      await run("COMMIT");
+    } catch (error) {
+      await run("ROLLBACK");
+      throw error;
+    }
+    return;
+  }
+
+  await run("BEGIN IMMEDIATE");
+  try {
+    const firstUser = await tableExists("users")
+      ? await get("SELECT id,current_semester FROM users ORDER BY id LIMIT 1")
+      : null;
+    if (firstUser) {
+      const personalSettings = await tableExists("user_settings")
+        ? await all("SELECT key,value FROM user_settings WHERE user_id=?",[firstUser.id])
+        : [];
+      const settings = new Map(personalSettings.map(row => [row.key,row.value]));
+      settings.set("current_semester",String(settings.get("current_semester")||firstUser.current_semester||2));
+      for (const key of ["theme","current_semester","daily_study_target","weekly_study_target"]) {
+        if (settings.has(key)) {
+          await run("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [key,String(settings.get(key))]);
+        }
+      }
+    }
+
+    const subjectOverrides = await tableExists("user_subject_overrides")
+      ? await all("SELECT * FROM user_subject_overrides ORDER BY updated_at DESC,id DESC")
+      : [];
+    const seenSubjects = new Set();
+    for (const override of subjectOverrides) {
+      if (seenSubjects.has(override.subject_id)) continue;
+      seenSubjects.add(override.subject_id);
+      await run(`UPDATE subjects SET
+        name=COALESCE(?,name),description=COALESCE(?,description),
+        difficulty=COALESCE(?,difficulty),category=COALESCE(?,category)
+        WHERE id=?`,
+      [override.name,override.description,override.difficulty,override.category,override.subject_id]);
+    }
+
+    const topicOverrides = await tableExists("user_topic_overrides")
+      ? await all("SELECT * FROM user_topic_overrides ORDER BY updated_at DESC,id DESC")
+      : [];
+    const seenTopics = new Set();
+    for (const override of topicOverrides) {
+      if (seenTopics.has(override.topic_id)) continue;
+      seenTopics.add(override.topic_id);
+      await run(`UPDATE topics SET
+        title=COALESCE(?,title),description=COALESCE(?,description),
+        level=COALESCE(?,level),resource_url=COALESCE(?,resource_url)
+        WHERE id=?`,
+      [override.title,override.description,override.level,override.resource_url,override.topic_id]);
+    }
+
+    for (const table of ["subjects","languages","frameworks","topics"]) {
+      if ((await tableColumns(table)).some(column=>column.name==="created_by")) {
+        await run(`UPDATE ${table} SET created_by=NULL`);
+      }
+    }
+    for (const table of ["notes","study_tasks","study_sessions","projects","practice_questions","revision_progress"]) {
+      if ((await tableColumns(table)).some(column=>column.name==="user_id")) {
+        await run(`UPDATE ${table} SET user_id=NULL`);
+      }
+    }
+
+    const progressColumns = await tableColumns("topic_progress");
+    const hadUserId = progressColumns.some(column => column.name==="user_id");
+    const progressRows = await all("SELECT * FROM topic_progress ORDER BY updated_at DESC,id DESC");
+    const progressByTopic = new Map();
+    const progressRank = {not_started:0,in_progress:1,completed:2};
+    for (const row of progressRows) {
+      const current = progressByTopic.get(row.topic_id);
+      if (!current) {
+        progressByTopic.set(row.topic_id,{...row});
+        continue;
+      }
+      const mostAdvanced=progressRank[row.status]>progressRank[current.status]?row:current;
+      progressByTopic.set(row.topic_id,{
+        ...mostAdvanced,
+        updated_at:row.updated_at>current.updated_at?row.updated_at:current.updated_at
+      });
+    }
+
+    const legacyTopicStatuses = await all(`SELECT id,status,CURRENT_TIMESTAMP updated_at FROM topics
+      WHERE status IN ('completed','in_progress') ORDER BY id`);
+    for (const topic of legacyTopicStatuses) {
+      if (!progressByTopic.has(topic.id)) {
+        progressByTopic.set(topic.id,{topic_id:topic.id,status:topic.status,updated_at:topic.updated_at});
+      }
+    }
+
+    if (hadUserId) {
+      await new Promise((resolve,reject)=>db.exec(`CREATE TABLE topic_progress_global (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
-        topic_id INTEGER NOT NULL,
-        user_id INTEGER,
+        topic_id INTEGER NOT NULL UNIQUE,
         status TEXT NOT NULL DEFAULT 'not_started' CHECK(status IN ('not_started','in_progress','completed')),
         updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-        FOREIGN KEY(topic_id) REFERENCES topics(id) ON DELETE CASCADE,
-        FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
-        UNIQUE(user_id,topic_id)
-      );
-      INSERT INTO topic_progress_migrated(id,topic_id,status,updated_at)
-        SELECT id,topic_id,status,updated_at FROM topic_progress;
-      DROP TABLE topic_progress;
-      ALTER TABLE topic_progress_migrated RENAME TO topic_progress;
-      COMMIT;`,error=>error?reject(error):resolve()));
+        FOREIGN KEY(topic_id) REFERENCES topics(id) ON DELETE CASCADE
+      );`,error=>error?reject(error):resolve()));
+      for (const progress of progressByTopic.values()) {
+        await run("INSERT INTO topic_progress_global(id,topic_id,status,updated_at) VALUES(?,?,?,?)",
+          [progress.id,progress.topic_id,progress.status,progress.updated_at]);
+      }
+      await new Promise((resolve,reject)=>db.exec(`DROP TABLE topic_progress;
+        ALTER TABLE topic_progress_global RENAME TO topic_progress;`,error=>error?reject(error):resolve()));
+    } else {
+      for (const progress of progressByTopic.values()) {
+        await run(`INSERT INTO topic_progress(topic_id,status,updated_at) VALUES(?,?,?)
+          ON CONFLICT(topic_id) DO UPDATE SET status=excluded.status,updated_at=excluded.updated_at`,
+          [progress.topic_id,progress.status,progress.updated_at]);
+      }
+      await run("CREATE UNIQUE INDEX IF NOT EXISTS idx_topic_progress_global ON topic_progress(topic_id)");
+    }
+
+    await dropLegacyIdentityTables();
+    await run("INSERT INTO settings(key,value) VALUES('global_dataset_v2','1')");
+    await run("COMMIT");
+  } catch (error) {
+    await run("ROLLBACK");
+    throw error;
   }
-  await run("CREATE UNIQUE INDEX IF NOT EXISTS idx_topic_progress_user ON topic_progress(user_id,topic_id)");
-  await run("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username) WHERE username IS NOT NULL");
-  await run("CREATE INDEX IF NOT EXISTS idx_subjects_owner ON subjects(created_by)");
-  await run("CREATE INDEX IF NOT EXISTS idx_languages_owner ON languages(created_by)");
-  await run("CREATE INDEX IF NOT EXISTS idx_frameworks_owner ON frameworks(created_by)");
-  for (const [table,index] of [
-    ["notes","idx_notes_user"],["study_tasks","idx_tasks_user"],["study_sessions","idx_sessions_user"],
-    ["projects","idx_projects_user"],["practice_questions","idx_practice_user"],["revision_progress","idx_revision_user"]
-  ]) await run(`CREATE INDEX IF NOT EXISTS ${index} ON ${table}(user_id)`);
-  const existingUsers = await all("SELECT id,name,email,full_name,username FROM users");
-  for (const user of existingUsers) {
-    const fullName = user.full_name || user.name;
-    const username = user.username || `${String(user.email.split("@")[0]).replace(/[^a-zA-Z0-9_]/g,"").slice(0,20)||"student"}${user.id}`;
-    await run("UPDATE users SET full_name=?,username=?,name=? WHERE id=?",[fullName,username,fullName,user.id]);
-  }
-  await run("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_nocase ON users(lower(username)) WHERE username IS NOT NULL");
-  await run("UPDATE users SET updated_at=CURRENT_TIMESTAMP WHERE updated_at IS NULL");
-  await run(`INSERT INTO topic_progress(topic_id,user_id,status,updated_at)
-    SELECT t.id,NULL,t.status,CURRENT_TIMESTAMP FROM topics t
-    WHERE t.status IN ('completed','in_progress')
-      AND NOT EXISTS (SELECT 1 FROM topic_progress tp WHERE tp.topic_id=t.id AND tp.user_id IS NULL)`);
 }
 
 module.exports = { db, dbPath, all, get, run, initialize };

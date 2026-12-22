@@ -78,3 +78,5 @@ Owner endpoints include `/api/admin/dashboard`, `/api/admin/users`, `/api/admin/
 ## Production
 
 Set `NODE_ENV=production`, `APP_URL` to the public HTTPS origin, a stable `SESSION_SECRET` and `OTP_SECRET`, and valid Resend sender credentials. HTTPS is required in production so session cookies are marked `Secure`. Never commit `.env`; `.gitignore` excludes it.
+
+On Vercel, set the project root to this repository's root and redeploy after pushing changes. `api/[...path].js` forwards `/api/*` requests to the Express application; unmatched API routes and application errors return JSON. Confirm the deployment's `/api/auth/csrf` response has an `application/json` content type before testing sign-in. The current SQLite database and session store use a local file, which is not durable or shared across Vercel function instances; use persistent database and session storage before relying on Vercel for production user accounts.

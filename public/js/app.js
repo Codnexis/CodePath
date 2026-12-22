@@ -1,6 +1,18 @@
 const app = document.getElementById("app");
 const loading = document.getElementById("loading");
 
+async function readApiJson(response) {
+  const contentType=(response.headers.get("content-type")||"").toLowerCase();
+  if(!contentType.includes("application/json")&&!contentType.includes("+json")){
+    throw new Error(`The API returned a non-JSON response (HTTP ${response.status}). Check that the latest CodePath API deployment is active.`);
+  }
+  try{
+    return await response.json();
+  }catch{
+    throw new Error(`The API returned invalid JSON (HTTP ${response.status}).`);
+  }
+}
+
 async function api(path, options = {}) {
   loading.hidden = false;
   try {
@@ -8,19 +20,18 @@ async function api(path, options = {}) {
     const headers={...(options.headers||{})};
     if(["POST","PUT","PATCH","DELETE"].includes(method)){
       const csrfResponse=await fetch("/api/auth/csrf",{cache:"no-store"});
-      const csrf=await csrfResponse.json();
+      const csrf=await readApiJson(csrfResponse);
+      if(!csrfResponse.ok||typeof csrf.csrfToken!=="string")throw new Error(csrf.error||`Session validation failed (HTTP ${csrfResponse.status}).`);
       headers["X-CSRF-Token"]=csrf.csrfToken;
     }
     const response = await fetch(path, {
       ...options,
       headers: options.body ? {"Content-Type":"application/json",...headers} : headers
     });
-    if (!response.ok) {
-      const body = await response.json().catch(() => ({error:"Request failed"}));
-      throw new Error(body.error || "Request failed");
-    }
     if (response.status === 204) return null;
-    return response.json();
+    const body=await readApiJson(response);
+    if(!response.ok)throw new Error(body.error||"Request failed");
+    return body;
   } finally {
     loading.hidden = true;
   }
@@ -499,9 +510,10 @@ function startResendCountdown(seconds){
 
 async function authRequest(path,body){
   const csrfResponse=await fetch("/api/auth/csrf",{cache:"no-store"});
-  const csrf=await csrfResponse.json();
+  const csrf=await readApiJson(csrfResponse);
+  if(!csrfResponse.ok||typeof csrf.csrfToken!=="string")throw new Error(csrf.error||`Session validation failed (HTTP ${csrfResponse.status}).`);
   const response=await fetch(path,{method:"POST",headers:{"Content-Type":"application/json","X-CSRF-Token":csrf.csrfToken},body:JSON.stringify(body)});
-  const result=await response.json().catch(()=>({error:"The request could not be completed."}));
+  const result=await readApiJson(response);
   if(!response.ok){const error=new Error(result.error||"The request could not be completed.");error.status=response.status;error.retryAfter=result.retryAfter;error.email=result.email;error.emailVerificationRequired=result.emailVerificationRequired;throw error}
   return result;
 }
@@ -923,7 +935,7 @@ document.getElementById("headerLogout").onclick=signOut;
 
 async function boot(){
   let me;
-  try{me=await fetch("/api/auth/me",{cache:"no-store"}).then(response=>response.json())}catch(error){me={user:null}}
+  try{me=await readApiJson(await fetch("/api/auth/me",{cache:"no-store"}))}catch(error){me={user:null}}
   if(me.user)await showAuthenticated(me.user);
   else{
     document.body.classList.add("auth-pending");

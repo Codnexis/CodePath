@@ -35,6 +35,10 @@ app.use(helmet({
     }
   }
 }));
+const initializationPromise=initialize();
+app.use((req,res,next)=>{
+  initializationPromise.then(()=>next()).catch(next);
+});
 app.use(express.json({ limit: "10mb" }));
 app.use(session({
   name:"codepath.sid",
@@ -1317,7 +1321,10 @@ app.put("/api/admin/password",requireOwner,async(req,res,next)=>{
   }catch(error){next(error)}
 });
 
+app.use("/api",(req,res)=>res.status(404).json({error:"API route not found"}));
+
 app.use((error, req, res, next) => {
+  if(res.headersSent)return next(error);
   console.error(error.status?`${error.name||"Error"}: ${error.message}`:`Request failed: ${error.code||error.name||"internal_error"}`);
   const status=error.status||500;
   res.status(status).json({ error:status>=500?"Something went wrong. Please try again.":error.message||"Request failed" });
@@ -1325,9 +1332,13 @@ app.use((error, req, res, next) => {
 
 app.get("*", (req, res) => res.sendFile(path.join(__dirname,"public","index.html")));
 
-initialize().then(() => {
-  app.listen(PORT, () => console.log(`CodePath running at http://localhost:${PORT}`));
-}).catch(error => {
-  console.error("Failed to initialize database:", error);
-  process.exit(1);
-});
+if(require.main===module){
+  initializationPromise.then(()=>{
+    app.listen(PORT,()=>console.log(`CodePath running at http://localhost:${PORT}`));
+  }).catch(error=>{
+    console.error("Failed to initialize database:",error);
+    process.exit(1);
+  });
+}
+
+module.exports=app;
